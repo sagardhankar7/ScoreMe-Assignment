@@ -1,0 +1,245 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{1em}{}
+
+\newcommand{\just}[1]{\textit{\small #1}}
+
+\title{\textbf{Priority-Saturation Greedy with Tabu-Driven Resource Repacking (PSG-TR)}\\
+\large A Hybrid Algorithm for Conflict-Constrained, Resource-Bounded, SLA-Windowed Slot Assignment}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-2em}
+
+\section{Extended Penalty Function}
+
+The base penalty $P_{\text{base}}(\sigma) = \sum_i w(t_i)\,\sigma(t_i)$ charges only linear delay.
+In a credit pipeline, three additional effects matter: (i) large delays are disproportionately painful
+for high-priority tasks, (ii) wasted or fragmented capacity across slots has a real operational cost,
+and (iii) scheduling a task exactly at its SLA deadline leaves no buffer for retry on failure. I extend
+$P_{\text{base}}$ additively:
+
+\begin{equation}
+P(\sigma) = P_{\text{base}}(\sigma)
+\;+\; \lambda_1 \sum_i w(i)\,\big(\sigma(i) - l_i\big)^2
+\;+\; \lambda_2 \sum_{s}\sum_{k} \frac{C_k(s) - \text{used}_k(s)}{C_k(s)}
+\;+\; \lambda_3 \sum_i w(i)\cdot \mathbb{1}[\sigma(i) = u_i]
+\end{equation}
+
+\begin{itemize}[leftmargin=1.4em]
+    \item \textbf{Term 1 (convex delay):} squares the delay measured from task $i$'s \emph{earliest legal
+    slot} $l_i$, not slot~0, so a task with a structurally late window (e.g.\ $[3,6]$) is not punished for
+    lateness it cannot avoid --- only for slipping \emph{within} its own window. Quadratic growth makes a
+    high-weight task that slips 3 slots cost far more than $3\times$ a task that slips 1 slot, matching how
+    lenders value freshness of, say, a bureau pull versus a document check.
+    \item \textbf{Term 2 (waste / fragmentation):} relative unused capacity summed over dimensions and
+    slots. This rewards compact packing (fewer, fuller slots) over spreading tasks thin, since idle
+    capacity in a 30-second slot cannot be reclaimed later.
+    \item \textbf{Term 3 (deadline-hugging):} a soft penalty for parking a task at its \emph{last} legal
+    slot, discouraging the optimizer from barely meeting SLA when an earlier, similarly-costed slot exists.
+\end{itemize}
+
+Weights $\lambda_1,\lambda_2,\lambda_3 \ge 0$ are tunable; defaults $\lambda_1=0.5,\ \lambda_2=1.0,\
+\lambda_3=1.0$ keep no single term dominant for typical $w \in [1,10]$, $K \le 20$.
+
+\section{Motivation: Why a Hybrid Fits This Problem's Structure}
+
+Three structural features of the problem drive the design:
+
+\begin{enumerate}[leftmargin=1.4em]
+\item \textbf{The conflict graph is typically sparse and low-degree.} GPU-bus and Kafka-partition
+clashes are pairwise and local, not dense. This is exactly the regime in which \textbf{DSATUR-style
+greedy coloring} is fast and near-optimal, so committing to a pure metaheuristic from a random start
+would waste effort that a structure-aware greedy captures almost for free.
+
+\item \textbf{SLA windows are narrow and heterogeneous.} This is a \emph{most-constrained-variable}
+CSP signature. Vanilla DSATUR ignores time windows entirely; doing so causes late infeasibility
+discovery (a task painted into a corner with no legal slot left). Ordering must therefore fuse
+\emph{saturation degree}, \emph{window tightness}, and \emph{priority} into one key.
+
+\item \textbf{Resource capacity is a knapsack-style coupling constraint} across four dimensions per
+slot. A proper coloring can still be resource-infeasible, and a from-scratch LP or annealing run is
+expensive relative to the size of infeasibility usually encountered in practice (a handful of tight
+slots, not the whole graph).
+\end{enumerate}
+
+Hence the design: a \textbf{greedy constructive phase} (cheap, feasibility-aware, captures most of the
+solution quality) combined with a \textbf{bounded local-search repair and polish phase} (tabu search) to
+resolve residual resource/conflict tension and improve $P$. This pairing is specifically suited to
+sparse-conflict, tight-window, multi-dimensional-knapsack problems, rather than treating the task as
+generic graph coloring or generic bin packing in isolation.
+
+\section{Algorithm}
+
+\begin{algorithm}[H]
+\caption{PSG-TR$(V, E, r, C, w, \tau, \lambda_1,\lambda_2,\lambda_3,\text{MaxRepair},\text{MaxTabuIter},\text{TabuTenure})$}
+\begin{algorithmic}[1]
+\Statex \textbf{Phase 0: Precompute}
+\For{each task $i \in V$}
+    \State $\text{windowSize}[i] \gets u_i - l_i + 1$ \Comment{narrower window = harder to place}
+    \State $\text{deg}[i] \gets |\{\text{neighbors of } i \text{ in } E\}|$
+\EndFor
+\State $\text{slotLoad}[s][k] \gets 0$ for all slots $s$, dims $k$
+\State $\text{slotTasks}[s] \gets \emptyset$ for all $s$
+\State $\text{assign}[i] \gets \bot$ for all $i$; $\text{pending} \gets \emptyset$
+
+\Statex
+\Statex \textbf{Phase 1: Priority-Saturation Ordering \& Greedy Placement}
+\State Build priority queue $Q$ over unassigned tasks with dynamic key
+\Statex \hspace{1.5em} $\text{score}(i) = a_1/\text{windowSize}[i] + a_2\cdot\text{sat}(i) + a_3\cdot w(i) + a_4\cdot \text{deg}[i]/|V|$
+\Statex \hspace{1.5em} where $\text{sat}(i)$ = number of \emph{distinct slots within $[l_i,u_i]$} already
+forbidden to $i$ by conflicts with assigned neighbors. \Comment{Restricting saturation to $i$'s own legal
+window is the key deviation from vanilla DSATUR: a forbidden slot outside $i$'s window is irrelevant.
+Defaults $a_1{=}3, a_2{=}2, a_3{=}2, a_4{=}1$ weight window tightness most heavily, since a blown window
+is a hard infeasibility.}
+
+\While{$Q \neq \emptyset$}
+    \State $i \gets \text{extract-max}(Q)$ \Comment{most constrained \& most important first}
+    \State $\text{candidates} \gets \{ s \in [l_i,u_i] : \text{(F1) no assigned neighbor of } i \text{ occupies } s,\ \text{(F2) } \text{slotLoad}[s]+r(i) \le C(s) \text{ componentwise} \}$
+    \If{$\text{candidates} = \emptyset$}
+        \State $\text{pending} \gets \text{pending} \cup \{i\}$ \Comment{defer, do not fail immediately}
+        \State \textbf{continue}
+    \EndIf
+    \State $s^\ast \gets \arg\min_{s \in \text{candidates}} \Delta P(i,s)$
+    \Statex \hspace{2em} where $\Delta P(i,s) = w(i)\cdot s + \lambda_1 w(i)(s-l_i)^2 + \lambda_2\,\Delta\text{waste}(s,r(i)) + \lambda_3 w(i)\mathbb{1}[s=u_i]$
+    \Comment{Cheapest-insertion under the \emph{full} extended penalty, not just earliest-feasible, so
+    waste/deadline-hugging are respected during construction itself.}
+    \State $\text{assign}[i] \gets s^\ast$; update $\text{slotLoad}[s^\ast]$, $\text{slotTasks}[s^\ast]$
+    \State Update $\text{sat}(\cdot)$ for unassigned neighbors of $i$; re-heapify $Q$
+\EndWhile
+
+\Statex
+\Statex \textbf{Phase 2: Bounded Repair for \texttt{pending}}
+\For{each $i \in \text{pending}$, in original score order}
+    \State $\text{repaired} \gets \text{FALSE}$
+    \For{$\text{attempt} = 1$ \textbf{to} $\text{MaxRepair}$}
+        \State $B(i) \gets \{ j : \text{assign}[j] \in [l_i,u_i] \text{ and } (j \in \text{neighbors}(i) \text{ or relocating } j \text{ frees enough capacity for } i) \}$
+        \Comment{Local blocking set --- avoids exponential global backtracking.}
+        \For{each $j \in B(i)$}
+            \State Seek non-tabu slot $s' \in [l_j,u_j]$, $s' \ne \text{assign}[j]$, feasible for $j$ (F1, F2), minimizing $\Delta P(j,s')$
+            \If{such $s'$ exists}
+                \State Move $j$ to $s'$; update loads; push $(j,\text{old slot})$ onto TabuList with tenure $\text{TabuTenure}$
+                \State Recompute candidates for $i$
+                \If{candidates $\neq \emptyset$}
+                    \State Place $i$ as in Phase 1, lines 15--16; $\text{repaired} \gets \text{TRUE}$; \textbf{break}
+                \EndIf
+            \EndIf
+        \EndFor
+    \EndFor
+    \If{not repaired}
+        \State \textbf{report} INFEASIBLE$(i, B(i))$ with certificate (Section 4); \textbf{HALT}
+    \EndIf
+\EndFor
+
+\Statex
+\Statex \textbf{Phase 3: Tabu-Search Polish (global)}
+\State $\text{best} \gets$ current assignment; $\text{bestP} \gets P(\text{best})$
+\For{$\text{iter} = 1$ \textbf{to} $\text{MaxTabuIter}$}
+    \State Generate candidate moves $M$:
+    \Statex \hspace{1.5em} (a) \textsc{Single-Move}: reassign some $i$ to a different feasible $s \in [l_i,u_i]$
+    \Statex \hspace{1.5em} (b) \textsc{Swap-Move}: exchange slots of $i,j$ if both remain feasible (F1, F2, F3)
+    \Comment{Swap-moves fix load imbalance between two nearly-full slots without transient capacity
+    violation --- single-moves alone cannot do this.}
+    \State Evaluate $\Delta P$ for each candidate move (local $\text{slotLoad}$ delta only)
+    \State $m^\ast \gets$ best non-tabu move; or best tabu move if it satisfies the aspiration criterion
+    (yields a new global best)
+    \If{no admissible improving/tying move} \textbf{break} \Comment{converged}
+    \EndIf
+    \State Apply $m^\ast$; push $m^\ast$ (or its inverse) onto TabuList with tenure $\text{TabuTenure}$
+    \Comment{Tenure prevents cycling between two competing reassignments, a known failure mode of naive
+    local search on coupled resource+conflict constraints.}
+    \If{$P(\text{current}) < \text{bestP}$} $\text{best} \gets \text{current}$; $\text{bestP} \gets P(\text{current})$
+    \EndIf
+\EndFor
+\State \textbf{return} best
+\end{algorithmic}
+\end{algorithm}
+
+\subsection*{Complexity}
+\begin{itemize}[leftmargin=1.4em]
+    \item Phase 1: $O(n\log n)$ for the priority queue with lazy re-heapify; each candidacy check is
+    $O(K \cdot d)$, giving $O(n K d)$ total.
+    \item Phase 2: bounded by the constant $\text{MaxRepair}$ per pending task; each attempt is
+    $O(|B(i)|\cdot K d)$, giving $O(nKd)$ worst case.
+    \item Phase 3: $\text{MaxTabuIter}$ capped at $O(nK)$; each iteration is $O(nKd)$ to generate and
+    evaluate moves, giving $O(n^2K^2d)$.
+\end{itemize}
+\textbf{Total: } $O(n^2K^2d)$ --- polynomial, and comfortably within budget for $n \le 200,\ K \le 20,\ d=4$.
+
+\section{Infeasibility Certificate}
+
+When Phase 2 exhausts $\text{MaxRepair}$ for task $i$ without success, the algorithm reports:
+\begin{itemize}[leftmargin=1.4em]
+    \item the blocking set $B(i)$;
+    \item the clique-cover lower bound on slots needed within $[l_i,u_i]$ for $\{i\}\cup B(i)$ under
+    conflict constraints --- if this exceeds $\text{windowSize}[i]$, the infeasibility is
+    \emph{structural} (window too narrow given co-scheduled conflicting tasks);
+    \item otherwise, the aggregate resource deficit $\sum r(i) - (\text{available } C(s) \text{ across } [l_i,u_i])$
+    per dimension --- a \emph{capacity} infeasibility.
+\end{itemize}
+This gives an operator an actionable diagnosis (e.g., ``GPU-heavy task's window is too narrow given
+co-scheduled GPU tasks'') rather than a bare ``no solution.''
+
+\section{Worked Trace on the Orientation Instance}
+
+Ordering by (window size ascending, weight descending):
+$T_1(w{=}5,\text{sz}{=}3) \to T_4(w{=}2,\text{sz}{=}3) \to T_6(w{=}2,\text{sz}{=}3) \to T_2(w{=}4,\text{sz}{=}4) \to T_5(w{=}3,\text{sz}{=}4) \to T_3(w{=}3,\text{sz}{=}4)$.
+
+\begin{center}
+\begin{tabular}{@{}llp{9cm}@{}}
+\toprule
+\textbf{Task} & \textbf{Slot} & \textbf{Reason} \\
+\midrule
+$T_1$ & 1 & no conflicts yet; earliest slot in $[1,3]$ \\
+$T_4$ & 2 & not adjacent to $T_1$; earliest in $[2,4]$ \\
+$T_6$ & 3 & conflicts $T_4$(slot 2) $\Rightarrow$ excluded; earliest remaining in $[2,4]$ \\
+$T_2$ & 3 & conflicts $T_1$(1), $T_4$(2) $\Rightarrow$ excluded; slot 3 resource-OK (Net $4.5/6.0$) \\
+$T_5$ & 1 & conflicts $T_6$(3) $\Rightarrow$ excluded; slot 1 resource-OK (GPU $6/8$) \\
+$T_3$ & 2 & conflicts $T_1$(1), $T_5$(1) $\Rightarrow$ excluded; slot 3 would exceed Net ($6.5{>}6.0$) $\Rightarrow$ slot 2 chosen \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Result:} $T_1{\to}1,\ T_5{\to}1,\ T_4{\to}2,\ T_3{\to}2,\ T_6{\to}3,\ T_2{\to}3$; slot 4 unused.
+All conflict pairs land in different slots; all capacities respected; all windows respected.
+$P_{\text{base}} = 5(1){+}4(3){+}3(2){+}2(2){+}3(1){+}2(3) = 36$.
+Phase 3 checks swaps (e.g.\ $T_2 \leftrightarrow T_3$) but finds no improving move --- the instance is
+under-loaded (4 slots for 6 tasks with an even conflict cycle), so it converges in Phase 1 alone.
+
+\section{Alternatives Considered and Rejected}
+
+\subsection*{(a) Pure LP Relaxation + Randomized Rounding}
+Formulate $x_{i,s}\in\{0,1\}$ assignment variables, relax to $[0,1]$, solve the LP, round via dependent
+rounding. \textbf{Rejected} because: (i) the conflict constraint F1 is a coloring constraint, and LP
+relaxations of graph coloring have notoriously weak fractional optima on sparse graphs, giving rounding
+little useful signal; (ii) satisfying four-dimensional knapsack constraints \emph{and} SLA windows
+\emph{and} conflicts simultaneously after rounding typically still needs a repair pass --- so the LP's
+main advantage (a global optimality bound) is undercut by requiring the same local-repair machinery this
+design already uses, at much higher setup/solve cost ($O(nK)$ variables plus conflict-edge constraints,
+an external LP solver) for problem sizes ($n \le 200$) where that overhead is not justified.
+
+\subsection*{(b) Simulated Annealing from a Random Initial Assignment}
+Start from a random feasible-ish assignment and anneal over single/swap moves with a temperature
+schedule. \textbf{Rejected} because: (i) with narrow SLA windows and a resource-tight cluster, a
+uniformly random start is very likely to violate F1/F2/F3 simultaneously, so most of the annealing
+budget is spent reaching feasibility rather than optimizing $P$ --- wasteful compared to a constructive
+heuristic that is feasibility-aware from the first step; (ii) tuning a cooling schedule that reliably
+escapes infeasible regions without drifting back is fragile and adds hyperparameter-sensitivity risk
+that a structured greedy plus bounded tabu-repair avoids, while still retaining SA's ability to escape
+local optima via the deterministic Phase 3 tabu polish --- which is also easier to audit, a relevant
+property in a production credit pipeline.
+
+\end{document}

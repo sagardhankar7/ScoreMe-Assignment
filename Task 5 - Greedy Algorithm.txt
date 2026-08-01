@@ -1,0 +1,232 @@
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import java.io.File;
+import java.util.*;
+
+public class Scheduler {
+
+    static class Task {
+        int id;
+        String name;
+        int startSlot;
+        int endSlot;
+        int weight;
+        double[] resource = new double[4];
+        List<Integer> neighbours = new ArrayList<>();
+    }
+
+    static final double LAMBDA1 = 0.5;
+    static final double LAMBDA2 = 1.0;
+    static final double LAMBDA3 = 1.0;
+
+    public static void main(String[] args) throws Exception {
+
+        long start = System.nanoTime();
+
+        ObjectMapper mapper = new ObjectMapper();
+
+        JsonNode root = mapper.readTree(new File("input.json"));
+
+        int K = root.get("K").asInt();
+
+        JsonNode tasksNode = root.get("tasks");
+
+        int n = tasksNode.size();
+
+        Task[] tasks = new Task[n];
+
+        JsonNode windows = root.get("windows");
+        JsonNode weights = root.get("weights");
+        JsonNode resources = root.get("resources");
+
+        for (int i = 0; i < n; i++) {
+
+            Task t = new Task();
+
+            t.id = i;
+            t.name = tasksNode.get(i).asText();
+
+            t.startSlot = windows.get(i).get(0).asInt();
+            t.endSlot = windows.get(i).get(1).asInt();
+
+            t.weight = weights.get(i).asInt();
+
+            for (int d = 0; d < 4; d++)
+                t.resource[d] = resources.get(i).get(d).asDouble();
+
+            tasks[i] = t;
+        }
+
+        JsonNode conflicts = root.get("conflicts");
+
+        for (JsonNode edge : conflicts) {
+
+            int u = edge.get(0).asInt();
+            int v = edge.get(1).asInt();
+
+            tasks[u].neighbours.add(v);
+            tasks[v].neighbours.add(u);
+        }
+
+        double[][] capacity = new double[K][4];
+
+        JsonNode caps = root.get("capacities");
+
+        for (int s = 0; s < K; s++)
+            for (int d = 0; d < 4; d++)
+                capacity[s][d] = caps.get(s).get(d).asDouble();
+
+        Integer[] order = new Integer[n];
+
+        for (int i = 0; i < n; i++)
+            order[i] = i;
+
+        Arrays.sort(order, (a, b) -> {
+
+            int wa = tasks[a].endSlot - tasks[a].startSlot;
+            int wb = tasks[b].endSlot - tasks[b].startSlot;
+
+            if (wa != wb)
+                return Integer.compare(wa, wb);
+
+            if (tasks[a].weight != tasks[b].weight)
+                return Integer.compare(tasks[b].weight, tasks[a].weight);
+
+            return Integer.compare(tasks[b].neighbours.size(),
+                    tasks[a].neighbours.size());
+        });
+
+        int[] assignment = new int[n];
+        Arrays.fill(assignment, -1);
+
+        double[][] used = new double[K][4];
+
+        boolean feasible = true;
+        String violation = "";
+
+        for (int idx : order) {
+
+            Task t = tasks[idx];
+
+            int bestSlot = -1;
+            double bestPenalty = Double.MAX_VALUE;
+
+            for (int slot = t.startSlot; slot <= t.endSlot; slot++) {
+
+                int s = slot - 1;
+
+                boolean ok = true;
+
+                for (int nb : t.neighbours) {
+
+                    if (assignment[nb] == slot) {
+
+                        ok = false;
+                        break;
+                    }
+                }
+
+                if (!ok)
+                    continue;
+
+                for (int d = 0; d < 4; d++) {
+
+                    if (used[s][d] + t.resource[d] > capacity[s][d]) {
+
+                        ok = false;
+                        break;
+                    }
+                }
+
+                if (!ok)
+                    continue;
+
+                double penalty = taskPenalty(t, slot);
+
+                if (penalty < bestPenalty) {
+
+                    bestPenalty = penalty;
+                    bestSlot = slot;
+                }
+            }
+
+            if (bestSlot == -1) {
+
+                feasible = false;
+                violation = "No feasible slot for " + t.name;
+                break;
+            }
+
+            assignment[idx] = bestSlot;
+
+            int s = bestSlot - 1;
+
+            for (int d = 0; d < 4; d++)
+                used[s][d] += t.resource[d];
+        }
+
+        double totalPenalty = 0;
+
+        if (feasible) {
+
+            for (Task t : tasks)
+                totalPenalty += taskPenalty(t, assignment[t.id]);
+
+            totalPenalty += fragmentationPenalty(used, capacity);
+        }
+
+        long runtime =
+                (System.nanoTime() - start) / 1_000_000;
+
+        ObjectNode output = mapper.createObjectNode();
+
+        ObjectNode assignNode = mapper.createObjectNode();
+
+        for (Task t : tasks)
+            assignNode.put(t.name, assignment[t.id]);
+
+        output.set("assignment", assignNode);
+
+        output.put("penalty", totalPenalty);
+
+        output.put("runtime_ms", runtime);
+
+        output.put("feasible", feasible);
+
+        output.put("violation_reason", feasible ? "" : violation);
+
+        System.out.println(
+                mapper.writerWithDefaultPrettyPrinter()
+                        .writeValueAsString(output));
+    }
+
+    static double taskPenalty(Task t, int slot) {
+
+        int delay = slot - t.startSlot;
+
+        double base = t.weight * slot;
+
+        double convex = LAMBDA1 * t.weight * delay * delay;
+
+        double deadline = (slot == t.endSlot)
+                ? LAMBDA3 * t.weight
+                : 0;
+
+        return base + convex + deadline;
+    }
+
+    static double fragmentationPenalty(
+            double[][] used,
+            double[][] cap) {
+
+        double waste = 0;
+
+        for (int s = 0; s < cap.length; s++)
+            for (int d = 0; d < 4; d++)
+                waste += (cap[s][d] - used[s][d]) / cap[s][d];
+
+        return LAMBDA2 * waste;
+    }
+}

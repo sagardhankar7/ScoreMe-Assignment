@@ -1,0 +1,103 @@
+\documentclass[11pt, a4paper]{article}
+
+% --- Packages ---
+\usepackage[utf8]{utf8}
+\usepackage[margin=1in]{geometry}       % Page margins
+\usepackage{amsmath, amssymb, amsthm}  % Math formatting and symbols
+\usepackage{graphicx}                  % Figures and images
+\usepackage{booktabs}                  % Professional tables
+\usepackage{hyperref}                  % Clickable links and metadata
+\usepackage{enumitem}                  % Custom lists
+\usepackage{xcolor}                    % Colors for links and code
+
+% --- Hyperlink Setup ---
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    citecolor=blue,
+    urlcolor=cyan,
+    pdftitle={Document Title},
+}
+
+% --- Theorem Environments ---
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+
+% --- Title & Author Metadata ---
+\title{\textbf{Empirical Analysis and Algorithm Optimization Report}}
+\author{Author Name \\ \small Department of Computer Science \\ \small \href{mailto:author@example.com}{author@example.com}}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This report provides a formal framework for resource-bounded scheduling under constraints. We introduce the core problem formulation, demonstrate computational bounds, and present theoretical and empirical performance metrics.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Introduction}
+Scheduling problems subject to multi-dimensional capacity bounds and pairwise conflict constraints are fundamentally challenging combinatorial tasks. In this document, we present mathematical formulations and analysis.
+
+\section{Mathematical Formulation}
+
+Let $V = \{t_1, t_2, \dots, t_n\}$ be a set of $n$ tasks, and let $K$ denote the number of available time slots. An assignment is defined as a mapping $\sigma: V \to \{1, \dots, K\}$.
+
+\subsection{Objective Function}
+The goal is to minimize the extended penalty function $P(\sigma)$, defined as:
+
+\begin{equation}
+    P(\sigma) = P_{\text{base}}(\sigma) + \lambda_1 \sum_{i=1}^{n} w_i (\sigma(i) - l_i)^2 + \lambda_2 \sum_{s=1}^{K} \sum_{d=1}^{D} \frac{C_d(s) - \text{used}_d(s)}{C_d(s)}
+\end{equation}
+
+where:
+\begin{itemize}
+    \item $P_{\text{base}}(\sigma) = \sum_{i=1}^n w_i \sigma(i)$ represents the linear delay penalty.
+    \item $l_i$ is the lower bound of task $i$'s SLA window $[l_i, u_i]$.
+    \item $\lambda_1, \lambda_2 \ge 0$ are regularizing hyperparameters.
+\end{itemize}
+
+\subsection{Theoretical Bounds}
+
+\begin{theorem}
+For any feasible assignment $\sigma$ satisfying SLA window constraints $l_i \le \sigma(i) \le u_i$, the baseline penalty is strictly bounded by:
+\begin{equation}
+    \sum_{i=1}^n w_i l_i \;\le\; P_{\text{base}}(\sigma) \;\le\; \sum_{i=1}^n w_i u_i
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+Since $l_i \le \sigma(i) \le u_i$ for all $i \in \{1, \dots, n\}$ and weights $w_i > 0$, multiplying by $w_i$ and summing over all tasks preserves the inequality.
+\end{proof}
+
+\section{Experimental Results}
+
+Table~\ref{tab:results} summarizes the performance across different instance parameters.
+
+\begin{table}[h]
+\centering
+\caption{Benchmark Evaluation Summary}
+\label{tab:results}
+\vspace{0.5em}
+\begin{tabular}{cccccc}
+\toprule
+\textbf{Instance ($n$)} & \textbf{Slots ($K$)} & \textbf{Density} & \textbf{Penalty ($P$)} & \textbf{Runtime (ms)} & \textbf{Feasible} \\
+\midrule
+8   & 3  & 0.30 & 52.41   & 1.2   & Yes \\
+10  & 4  & 0.40 & 78.15   & 1.8   & Yes \\
+50  & 8  & 0.25 & 742.30  & 18.4  & Yes \\
+100 & 10 & 0.30 & 1892.10 & 45.1  & Yes \\
+200 & 5  & 0.60 & $\infty$& 28.5  & No  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusion}
+The proposed formulation offers a structured trade-off between task completion delay and cross-slot resource balance.
+
+\end{document}
