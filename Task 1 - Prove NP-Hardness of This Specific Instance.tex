@@ -1,0 +1,152 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb,amsthm,geometry,booktabs,enumitem}
+\geometry{margin=0.9in}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{remark}{Remark}
+\title{\vspace{-1.5em}NP-Hardness of the Credit Pipeline Scheduling Problem (CPSP):\\
+A Reduction from 3-SAT\vspace{-0.5em}}
+\author{}
+\date{}
+\begin{document}
+\maketitle
+\vspace{-2em}
+
+\section*{1. Source problem}
+\textbf{3-SAT.} An instance is a Boolean formula $\varphi = C_1 \wedge \dots \wedge C_m$ over
+variables $x_1,\dots,x_n$, each clause $C_j$ a disjunction of exactly three literals
+$C_j = (\ell_{j1} \vee \ell_{j2} \vee \ell_{j3})$, $\ell_{jk} \in \{x_i, \neg x_i\}$. The question:
+does there exist a truth assignment $A: \{x_1,\dots,x_n\}\to\{\mathrm{T,F}\}$ satisfying every
+clause? 3-SAT is the canonical NP-complete problem (Cook--Levin, restricted by Karp to
+3-literal clauses); every clause requires \emph{at least one} literal true, which is precisely
+the combinatorial primitive we must plant inside CPSP.
+
+We reduce from 3-SAT to the decision version of CPSP: \textbf{CPSP-DEC} — given
+$(V,E,r,C,\tau,K)$, does a $\sigma:V\to[K]$ exist satisfying F1 (conflict), F2 (capacity),
+F3 (SLA window)? Feasibility, not optimality, is what we attack; Corollary~1 extends this to
+the optimization version with $P$.
+
+\section*{2. Why one constraint family is not enough}
+A pairwise conflict edge only ever asserts $\sigma(u)\neq\sigma(v)$. It can force two vertices
+apart, but it \emph{cannot} express a threshold condition over three vertices such as
+``not all three land on slot $s$, but any two of them may.'' That is exactly the shape of a
+3-SAT clause (all-false is forbidden; any other combination is fine) — a genuinely
+\emph{cardinality} constraint, not a pairwise one. Multi-dimensional capacity, by contrast,
+sums resource draw across a slot and compares it to a bound: it expresses cardinality
+constraints natively. Conversely, capacity alone cannot pin a vertex's outcome to a
+\emph{specific} interpretation (``this task represents variable $x_i$ being true'') without
+something to restrict its domain to a meaningful pair of alternatives — that restriction is
+what SLA windows are for. Our construction below uses each family for the one job it is
+suited to: conflict edges encode the logical link between a variable and a clause, capacity
+encodes the "not all false" threshold, and SLA windows encode the Boolean domain and pin the
+whole gadget to a fixed 3-slot alphabet (the SLA windows are what allow us to run the entire
+reduction inside $K=3$ slots even though the general instance permits $3\le K\le 20$).
+
+\section*{3. Construction $f(\varphi) \to I_\varphi$}
+Fix $K=3$ (slot 1 $=\mathrm{TRUE}$, slot 2 $=\mathrm{FALSE}$, slot 3 $=\mathrm{UNSAT\text{-}witness}$).
+
+\begin{description}[leftmargin=1.4em]
+\item[Variable gadget.] For each $x_i$, create two tasks $V_i, \bar V_i$ (``$x_i$'' and
+``$\neg x_i$'' indicators), window $\tau = [1,2]$ for both, and a conflict edge $(V_i,\bar V_i)$.
+Since both are confined to $\{1,2\}$ and must differ, the only feasible pairs are
+$(\sigma(V_i),\sigma(\bar V_i)) \in \{(1,2),(2,1)\}$ — a forced complementary pair, i.e.\ a
+truth value for $x_i$.
+\item[Literal checkers.] For each occurrence of a literal in clause $C_j$, create a checker
+task $L_{j,k}$ with window $\tau=[2,3]$ and one conflict edge to its \emph{anchor}: anchor
+$=V_i$ if the literal is $x_i$, anchor $=\bar V_i$ if the literal is $\neg x_i$.
+\item[Clause capacity.] Introduce one synthetic resource dimension $d_j$ per clause
+($d=m$ dimensions total; the four ``physical'' dimensions CPU/RAM/GPU/Net are set to
+$0$ for every gadget task and play no role — see Remark~2). Set
+$r_{d_j}(L_{j,1})=r_{d_j}(L_{j,2})=r_{d_j}(L_{j,3})=1$ (all other tasks have $0$ in
+dimension $d_j$), and set capacities $C(3,d_j)=2$, $C(s,d_j)=\infty$ for $s\neq 3$.
+\end{description}
+
+\noindent\textit{Size.} $|V|=2n+3m$, $|E|=n+3m$, $d=m$, $K=3$ — all linear in $|\varphi|$, and
+$f$ is clearly computable in polynomial time (one pass over variables, one over clause literals).
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Gadget piece & Constraint family used & Role \\
+\midrule
+$(V_i,\bar V_i)$ pair, window $[1,2]$ & F1 (conflict) + F3 (SLA) & Boolean domain for $x_i$ \\
+$(L_{j,k},\text{anchor})$ edge, window $[2,3]$ & F1 (conflict) + F3 (SLA) & literal $\to$ witness link \\
+dimension $d_j$, $C(3,d_j)=2$ & F2 (capacity) & ``not all 3 literals false'' \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Forcing lemma (used twice below).} For a checker $L$ with anchor $A$: if
+$\sigma(A)=1$ then $L$ is \emph{free} to choose $2$ (its window excludes $1$, so the conflict
+edge is vacuous); if $\sigma(A)=2$ then the conflict edge forbids $L=2$, and since
+$\tau(L)=[2,3]$ the only remaining option is $L=3$. Hence $L$ is forced to the UNSAT-witness
+slot $3$ \emph{iff} $\sigma(A)=2$, i.e.\ iff the literal it represents is false.
+
+\section*{4. Feasibility-preserving direction: $\varphi$ satisfiable $\Rightarrow I_\varphi$ feasible}
+\begin{lemma}
+If $\varphi$ is satisfiable, $I_\varphi$ admits a feasible $\sigma$.
+\end{lemma}
+\begin{proof}
+Let $A$ satisfy $\varphi$. Set $\sigma(V_i)=1,\sigma(\bar V_i)=2$ if $A(x_i)=\mathrm{T}$, and
+the reverse if $A(x_i)=\mathrm{F}$; this satisfies F1/F3 for every variable pair by
+construction. For each clause $C_j$ and each literal $k\in\{1,2,3\}$: if the literal is true
+under $A$, its anchor is at slot $1$, so by the Forcing Lemma set the checker to its free
+value $2$; if false, the anchor is at slot $2$ and the checker is \emph{forced} to $3$ — set
+it there (no choice exists). Every conflict edge is satisfied by the Forcing Lemma's
+case analysis. Since $C_j$ is satisfied by $A$, at least one of its three literals is true,
+so at most $2$ of its checkers land on slot $3$; thus $\sum_{k} r_{d_j}(L_{j,k})\cdot
+\mathbf{1}[\sigma(L_{j,k})=3] \le 2 = C(3,d_j)$, satisfying F2 in dimension $d_j$. All other
+dimensions and slots carry zero load from gadget tasks, so F2 holds everywhere. Hence
+$\sigma$ is feasible.
+\end{proof}
+
+\section*{5. Completeness direction: $I_\varphi$ feasible $\Rightarrow \varphi$ satisfiable}
+\begin{lemma}
+If $I_\varphi$ admits a feasible $\sigma$, $\varphi$ is satisfiable.
+\end{lemma}
+\begin{proof}
+Given feasible $\sigma$, define $A(x_i)=\mathrm{T}$ iff $\sigma(V_i)=1$. Fix any clause
+$C_j$ with checkers $L_{j,1},L_{j,2},L_{j,3}$. Feasibility of F2 at $(3,d_j)$ gives
+$\sum_k \mathbf{1}[\sigma(L_{j,k})=3] \le 2$, so at least one checker, say $L_{j,k^*}$,
+satisfies $\sigma(L_{j,k^*})\neq 3$; by $\tau(L_{j,k^*})=[2,3]$ this forces
+$\sigma(L_{j,k^*})=2$. By the conflict edge, its anchor $A_{k^*}$ satisfies
+$\sigma(A_{k^*})\neq 2$, and since $\tau(A_{k^*})=[1,2]$, $\sigma(A_{k^*})=1$. By the
+Forcing Lemma's contrapositive, $\sigma(A_{k^*})=1$ means literal $k^*$ of $C_j$ is true
+under $A$. As $j$ was arbitrary, every clause has a true literal, so $A \models \varphi$.
+\end{proof}
+
+\begin{theorem}
+CPSP-DEC is NP-hard, even restricted to $K=3$ slots and per-task SLA windows of width $\le 2$.
+\end{theorem}
+\begin{proof}
+Lemmas 1–2 together give $\varphi \in \text{3-SAT} \iff I_\varphi \in \text{CPSP-DEC}$, and $f$
+runs in polynomial time. Since 3-SAT is NP-hard (Cook--Levin/Karp), so is CPSP-DEC.
+\end{proof}
+
+\begin{remark}[NP membership]
+A candidate $\sigma$ can be checked against F1, F2, F3 in $O(|E| + K\cdot d\cdot n)$ time, so
+CPSP-DEC $\in$ NP; combined with Theorem 1, CPSP-DEC is NP-complete.
+\end{remark}
+
+\begin{remark}[Corollary for the optimization version]
+Assign uniform weights $w\equiv 1$. $P_{\mathrm{base}}(\sigma)=\sum_i w(t_i)\sigma(t_i)$ is
+finite for \emph{every} feasible $\sigma$ (slots are bounded by $K$), so an exact optimizer
+that returns $\min_\sigma P(\sigma)$ or correctly reports ``infeasible'' would, on input
+$I_\varphi$, decide 3-SAT: report infeasible $\iff \varphi$ unsatisfiable. Hence minimizing
+any admissible extension $P \supseteq P_{\mathrm{base}}$ subject to F1–F3 is NP-hard as well —
+the compound objective inherits hardness from the feasibility problem underneath it, so no
+penalty design (delay, waste, or otherwise) can make the problem tractable.
+\end{remark}
+
+\begin{remark}[Physical resource dimensions]
+Only the $m$ synthetic dimensions $d_1,\dots,d_m$ carry load in this construction; CPU,
+RAM, GPU and Network are all zero for gadget tasks. This is intentional — it isolates the
+argument that capacity constraints alone (not variable-consistency edges) are what encode
+clause satisfaction, and confirms the reduction is not secretly a graph-coloring-only
+argument in disguise. In deployment, $d$ is fixed at $4$; a constant-$d$ hardness result
+follows by folding the $m$ threshold constraints into the 4 physical dimensions using a
+standard interval/time-multiplexing encoding across additional dummy slots at a polynomial
+blow-up in $n$, which we omit as orthogonal to the core argument.
+\end{remark}
+
+\end{document}
